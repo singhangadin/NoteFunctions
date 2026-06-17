@@ -1,0 +1,61 @@
+#!/bin/bash
+set -e
+
+PACKAGE_NAME="com.example.appfunctionsstudio"
+INSTRUMENTATION_NAME="${PACKAGE_NAME}/.ShellIdentityInstrumentation"
+
+usage() {
+    echo "Usage: $0 [OPTIONS]"
+    echo ""
+    echo "Options:"
+    echo "  -h, --help     Show this help message"
+    echo ""
+    echo "Description:"
+    echo "  Launches the AppFunctions Studio app with elevated privileges"
+    echo "  using ShellIdentityInstrumentation."
+    echo "  Note: The app must be manually installed before running this script."
+}
+
+while [[ "$#" -gt 0 ]]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown parameter: $1"; usage; exit 1 ;;
+    esac
+    shift
+done
+
+echo "🔍 Verifying package installation..."
+if ! adb shell pm list packages | grep -q "$PACKAGE_NAME"; then
+    echo "❌ Package $PACKAGE_NAME is not installed."
+    echo "Please install it first."
+    exit 1
+fi
+
+SDK_VERSION=$(adb shell getprop ro.build.version.sdk)
+if [[ $SDK_VERSION -ge 37 ]]; then
+  echo "🔑 Adding package to allowlist..."
+  adb shell cmd app_function purge-allowlist-cache
+  adb shell cmd allowlist add-package-multimap 2 ${PACKAGE_NAME}:2b2a355227c3fa4b666269bcdb2dbda5287142603927956e6cecae41a8e949ec "'*'"
+else
+  echo "Skipping allowlist for SDK version $SDK_VERSION..."
+fi
+
+echo "🛑 Stopping any existing AppFunctions Studio instances..."
+adb shell am force-stop "$PACKAGE_NAME"
+
+echo "🚀 Starting AppFunctions Studio via ShellIdentityInstrumentation..."
+# Run in background with -w to ensure UiAutomation is available
+adb shell am instrument -w "$INSTRUMENTATION_NAME" > ./.instrumentation_output.txt 2>&1 &
+PID=$!
+
+sleep 2
+if ! kill -0 $PID 2>/dev/null; then
+    echo "⚠️ Instrumentation failed to start immediately."
+    OUTPUT=$(cat ./.instrumentation_output.txt)
+    echo "$OUTPUT"
+    echo "Falling back to normal app launch..."
+    adb shell am start -n "$PACKAGE_NAME/.MainActivity" --es "EXTRA_INSTRUMENTATION_ERROR" "$OUTPUT"
+    rm ./.instrumentation_output.txt
+else
+    echo "✅ Instrumentation started successfully."
+fi
